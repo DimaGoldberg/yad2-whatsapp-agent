@@ -1,0 +1,5 @@
+requests==2.32.3
+twilio==9.3.4
+apscheduler==3.10.4
+pyyaml==6.0.2
+python-dotenv==1.0.1
