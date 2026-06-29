@@ -1,12 +1,18 @@
 """
-yad2_client.py - Fetches apartment listings from yad2 internal JSON API.
+yad2_client.py - Fetches apartment listings from yad2 by scraping __NEXT_DATA__.
+
+yad2 uses Next.js with SSR. All listing data is embedded in the page HTML inside
+a <script id="__NEXT_DATA__"> tag, so we fetch the page and parse JSON from there.
+This is more reliable than calling the internal API which changes frequently.
 """
 
+import json
+import re
 import time
 import requests
+from bs4 import BeautifulSoup
 
-YAD2_BASE = "https://gw.yad2.co.il/feed-search-legacy"
-YAD2_HOME = "https://www.yad2.co.il/"
+YAD2_BASE = "https://www.yad2.co.il/realestate/rent"
 
 HEADERS = {
     "User-Agent": (
@@ -14,141 +20,153 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": "application/json, text/plain, */*",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "he-IL,he;q=0.9,en;q=0.8",
     "Accept-Encoding": "gzip, deflate, br",
-    "Referer": "https://www.yad2.co.il/realestate/rent",
-    "Origin": "https://www.yad2.co.il",
     "Connection": "keep-alive",
-    "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"Windows"',
-    "Sec-Fetch-Dest": "empty",
-    "Sec-Fetch-Mode": "cors",
-    "Sec-Fetch-Site": "same-site",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+# City slug mapping for common cities
+CITY_SLUGS = {
+    5000: "tel-aviv-area",
+    7900: "jerusalem",
+    8600: "haifa",
+    8300: "rishon-lezion",
+    6300: "petah-tikva",
+}
+
+# Area IDs per city
+CITY_AREAS = {
+    5000: 1,
+    7900: 2,
+    8600: 4,
 }
 
 
-def _make_session():
-    """Create a session with cookies from visiting yad2 homepage first."""
-    session = requests.Session()
-    session.headers.update(HEADERS)
-    try:
-        resp = session.get(YAD2_HOME, timeout=15)
-        print("[yad2] Session warm-up: {}".format(resp.status_code))
-        time.sleep(1)
-    except requests.RequestException as e:
-        print("[yad2] Warm-up failed (continuing anyway): {}".format(e))
-    return session
+def build_url(filters):
+    city = filters.get("city", 5000)
+    slug = CITY_SLUGS.get(city, "")
+    base = "{}/{}".format(YAD2_BASE, slug) if slug else YAD2_BASE
 
+    params = []
+    area = CITY_AREAS.get(city)
+    if area:
+        params.append("area={}".format(area))
+    params.append("city={}".format(city))
+    params.append("priceOnly=1")
 
-def build_params(filters):
-    params = {}
     if filters.get("price_min"):
-        params["price"] = filters["price_min"]
+        params.append("minPrice={}".format(filters["price_min"]))
     if filters.get("price_max"):
-        params["price_max"] = filters["price_max"]
+        params.append("maxPrice={}".format(filters["price_max"]))
     if filters.get("rooms_min"):
-        params["rooms"] = filters["rooms_min"]
+        params.append("minRooms={}".format(filters["rooms_min"]))
     if filters.get("rooms_max"):
-        params["rooms_max"] = filters["rooms_max"]
-    if filters.get("city"):
-        params["city"] = filters["city"]
-    if filters.get("neighborhoods"):
-        params["neighborhood"] = ",".join(str(n) for n in filters["neighborhoods"])
-    if filters.get("floor_min") is not None:
-        params["floor_from"] = filters["floor_min"]
-    if filters.get("floor_max") is not None:
-        params["floor_till"] = filters["floor_max"]
-    if filters.get("sqm_min") is not None:
-        params["squaremeter_from"] = filters["sqm_min"]
-    if filters.get("sqm_max") is not None:
-        params["squaremeter_till"] = filters["sqm_max"]
-    if filters.get("parking"):
-        params["parking"] = 1
-    if filters.get("elevator"):
-        params["elevator"] = 1
-    params["page"] = 1
-    params["Order"] = 3
-    return params
+        params.append("maxRooms={}".format(filters["rooms_max"]))
+
+    return "{}?{}".format(base, "&".join(params))
+
+
+def _extract_next_data(html):
+    """Pull __NEXT_DATA__ JSON out of the page HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    tag = soup.find("script", {"id": "__NEXT_DATA__"})
+    if not tag:
+        # Fallback: regex
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
+        if not m:
+            return None
+        return json.loads(m.group(1))
+    return json.loads(tag.string)
+
+
+def _parse_item(item):
+    addr = item.get("address", {})
+    city = addr.get("city", {}).get("text", "")
+    neighborhood = addr.get("neighborhood", {}).get("text", "")
+    street = addr.get("street", {}).get("text", "")
+    house = addr.get("house", {})
+    floor = house.get("floor", "")
+    house_num = house.get("number", "")
+
+    address_parts = [p for p in [street, str(house_num) if house_num else "", neighborhood, city] if p]
+    address = ", ".join(address_parts)
+
+    details = item.get("additionalDetails", {})
+    rooms = details.get("roomsCount", "")
+    sqm = details.get("squareMeter", "")
+
+    price = item.get("price", "")
+    token = item.get("token", "")
+    url = "https://www.yad2.co.il/item/{}".format(token)
+
+    meta = item.get("metaData", {})
+    image_url = meta.get("coverImage") or (meta.get("images", [None])[0] if meta.get("images") else None)
+
+    prop_type = details.get("property", {}).get("text", "דירה")
+    title = "{} ב{}".format(prop_type, neighborhood or city)
+
+    return {
+        "id": token,
+        "title": title,
+        "description": "{} | {} חדרים | {} מ\"ר".format(address, rooms, sqm),
+        "price": str(price),
+        "rooms": str(rooms),
+        "floor": str(floor),
+        "address": address,
+        "url": url,
+        "image_url": image_url,
+    }
 
 
 def fetch_listings(filters):
-    category = filters.get("category", "realestate/rent")
-    url = "{}/{}".format(YAD2_BASE, category)
-    params = build_params(filters)
-    session = _make_session()
+    url = build_url(filters)
+    print("[yad2] Fetching: {}".format(url))
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
 
     try:
-        resp = session.get(url, params=params, timeout=15)
-        print("[yad2] API response: {} ({} bytes)".format(resp.status_code, len(resp.content)))
+        resp = session.get(url, timeout=20)
+        print("[yad2] Response: {} ({} bytes)".format(resp.status_code, len(resp.content)))
 
         if resp.status_code != 200:
-            print("[yad2] Non-200 body: {}".format(resp.text[:500]))
+            print("[yad2] Non-200: {}".format(resp.text[:300]))
             return []
-
         if not resp.content:
-            print("[yad2] Empty response — yad2 may be blocking this IP.")
+            print("[yad2] Empty response body.")
             return []
-
     except requests.RequestException as e:
         print("[yad2] Request failed: {}".format(e))
         return []
 
-    try:
-        data = resp.json()
-    except Exception as e:
-        print("[yad2] JSON parse error: {}".format(e))
-        print("[yad2] Raw response: {}".format(resp.text[:500]))
+    next_data = _extract_next_data(resp.text)
+    if not next_data:
+        print("[yad2] Could not find __NEXT_DATA__ in page.")
         return []
 
-    feed = data.get("data", {}).get("feed", {}).get("feed_items", [])
-    print("[yad2] Feed items: {}".format(len(feed)))
+    feed = next_data.get("props", {}).get("pageProps", {}).get("feed", {})
+    if not feed:
+        print("[yad2] No feed in pageProps.")
+        return []
+
+    # Combine private listings and agency listings
+    raw = (feed.get("private") or []) + (feed.get("agency") or [])
+    print("[yad2] Found {} raw listings (private + agency).".format(len(raw)))
 
     listings = []
-    for item in feed:
-        listing_id = item.get("id") or item.get("link_token")
-        if not listing_id:
-            continue
-
-        price = item.get("price", "")
-        rooms = item.get("Rooms", item.get("rooms", ""))
-        floor = item.get("floor", "")
-        city = item.get("city", "")
-        neighborhood = item.get("neighborhood", "")
-        street = item.get("street", "")
-        street_num = item.get("StreetNumber", item.get("street_number", ""))
-        address_parts = [p for p in [street, street_num, neighborhood, city] if p]
-        address = ", ".join(str(p) for p in address_parts)
-
-        link_token = item.get("link_token", listing_id)
-        yad2_url = "https://www.yad2.co.il/item/{}".format(link_token)
-
-        images = item.get("images_urls", []) or item.get("images", [])
-        image_url = images[0] if images else None
-
-        title = item.get("title_1", item.get("title", ""))
-        subtitle = item.get("title_2", "")
-        description = "{} - {}".format(title, subtitle).strip(" -")
-
-        listings.append({
-            "id": str(listing_id),
-            "title": title,
-            "description": description,
-            "price": str(price),
-            "rooms": str(rooms),
-            "floor": str(floor),
-            "address": address,
-            "url": yad2_url,
-            "image_url": image_url,
-        })
+    for item in raw:
+        try:
+            listings.append(_parse_item(item))
+        except Exception as e:
+            print("[yad2] Skipping item due to parse error: {}".format(e))
 
     return listings
 
 
 if __name__ == "__main__":
     sample_filters = {
-        "category": "realestate/rent",
         "city": 5000,
         "price_min": 4000,
         "price_max": 8000,
@@ -158,5 +176,5 @@ if __name__ == "__main__":
     results = fetch_listings(sample_filters)
     print("Fetched {} listings".format(len(results)))
     for r in results[:3]:
-        print("  [{}] {} | {} rooms | {} | {}".format(
+        print("  [{}] {} | {} rooms | {} ILS | {}".format(
             r["id"], r["address"], r["rooms"], r["price"], r["url"]))
