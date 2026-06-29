@@ -1,14 +1,9 @@
 """
 yad2_client.py - Fetches apartment listings from yad2 by scraping __NEXT_DATA__.
-
-yad2 uses Next.js with SSR. All listing data is embedded in the page HTML inside
-a <script id="__NEXT_DATA__"> tag, so we fetch the page and parse JSON from there.
-This is more reliable than calling the internal API which changes frequently.
 """
 
 import json
 import re
-import time
 import requests
 from bs4 import BeautifulSoup
 
@@ -25,9 +20,15 @@ HEADERS = {
     "Accept-Encoding": "gzip, deflate, br",
     "Connection": "keep-alive",
     "Upgrade-Insecure-Requests": "1",
+    "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
 }
 
-# City slug mapping for common cities
 CITY_SLUGS = {
     5000: "tel-aviv-area",
     7900: "jerusalem",
@@ -36,7 +37,6 @@ CITY_SLUGS = {
     6300: "petah-tikva",
 }
 
-# Area IDs per city
 CITY_AREAS = {
     5000: 1,
     7900: 2,
@@ -69,11 +69,9 @@ def build_url(filters):
 
 
 def _extract_next_data(html):
-    """Pull __NEXT_DATA__ JSON out of the page HTML."""
     soup = BeautifulSoup(html, "html.parser")
     tag = soup.find("script", {"id": "__NEXT_DATA__"})
     if not tag:
-        # Fallback: regex
         m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
         if not m:
             return None
@@ -96,7 +94,6 @@ def _parse_item(item):
     details = item.get("additionalDetails", {})
     rooms = details.get("roomsCount", "")
     sqm = details.get("squareMeter", "")
-
     price = item.get("price", "")
     token = item.get("token", "")
     url = "https://www.yad2.co.il/item/{}".format(token)
@@ -132,7 +129,7 @@ def fetch_listings(filters):
         print("[yad2] Response: {} ({} bytes)".format(resp.status_code, len(resp.content)))
 
         if resp.status_code != 200:
-            print("[yad2] Non-200: {}".format(resp.text[:300]))
+            print("[yad2] Non-200: {}".format(resp.text[:500]))
             return []
         if not resp.content:
             print("[yad2] Empty response body.")
@@ -141,26 +138,30 @@ def fetch_listings(filters):
         print("[yad2] Request failed: {}".format(e))
         return []
 
+    # Diagnose what we actually got
+    snippet = resp.text[:800].replace("\n", " ")
+    print("[yad2] Response snippet: {}".format(snippet))
+
     next_data = _extract_next_data(resp.text)
     if not next_data:
-        print("[yad2] Could not find __NEXT_DATA__ in page.")
+        print("[yad2] __NEXT_DATA__ not found — likely a bot-challenge page.")
         return []
 
     feed = next_data.get("props", {}).get("pageProps", {}).get("feed", {})
     if not feed:
-        print("[yad2] No feed in pageProps.")
+        print("[yad2] No feed in pageProps. pageProps keys: {}".format(
+            list(next_data.get("props", {}).get("pageProps", {}).keys())))
         return []
 
-    # Combine private listings and agency listings
     raw = (feed.get("private") or []) + (feed.get("agency") or [])
-    print("[yad2] Found {} raw listings (private + agency).".format(len(raw)))
+    print("[yad2] Found {} listings (private + agency).".format(len(raw)))
 
     listings = []
     for item in raw:
         try:
             listings.append(_parse_item(item))
         except Exception as e:
-            print("[yad2] Skipping item due to parse error: {}".format(e))
+            print("[yad2] Skipping item: {}".format(e))
 
     return listings
 
