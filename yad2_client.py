@@ -1,11 +1,12 @@
 """
-yad2_client.py — Fetches apartment listings from yad2's internal JSON API.
+yad2_client.py - Fetches apartment listings from yad2 internal JSON API.
 """
 
+import time
 import requests
-from typing import Optional
 
 YAD2_BASE = "https://gw.yad2.co.il/feed-search-legacy"
+YAD2_HOME = "https://www.yad2.co.il/"
 
 HEADERS = {
     "User-Agent": (
@@ -15,15 +16,34 @@ HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "he-IL,he;q=0.9,en;q=0.8",
-    "Referer": "https://www.yad2.co.il/",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Referer": "https://www.yad2.co.il/realestate/rent",
     "Origin": "https://www.yad2.co.il",
+    "Connection": "keep-alive",
+    "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
 }
 
 
-def build_params(filters: dict) -> dict:
-    """Convert filters.yaml search block into yad2 query params."""
-    params = {}
+def _make_session():
+    """Create a session with cookies from visiting yad2 homepage first."""
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    try:
+        resp = session.get(YAD2_HOME, timeout=15)
+        print("[yad2] Session warm-up: {}".format(resp.status_code))
+        time.sleep(1)
+    except requests.RequestException as e:
+        print("[yad2] Warm-up failed (continuing anyway): {}".format(e))
+    return session
 
+
+def build_params(filters):
+    params = {}
     if filters.get("price_min"):
         params["price"] = filters["price_min"]
     if filters.get("price_max"):
@@ -48,42 +68,45 @@ def build_params(filters: dict) -> dict:
         params["parking"] = 1
     if filters.get("elevator"):
         params["elevator"] = 1
-
-    # Always fetch page 1, sorted by newest first
     params["page"] = 1
-    params["Order"] = 3  # 3 = newest first
-
+    params["Order"] = 3
     return params
 
 
-def fetch_listings(filters: dict) -> list[dict]:
-    """
-    Fetch listings from yad2 and return a list of normalized listing dicts.
-    Each dict contains: id, title, price, rooms, floor, city, neighborhood,
-    address, url, image_url, description.
-    """
+def fetch_listings(filters):
     category = filters.get("category", "realestate/rent")
-    url = f"{YAD2_BASE}/{category}"
+    url = "{}/{}".format(YAD2_BASE, category)
     params = build_params(filters)
+    session = _make_session()
 
     try:
-        resp = requests.get(url, headers=HEADERS, params=params, timeout=15)
-        resp.raise_for_status()
+        resp = session.get(url, params=params, timeout=15)
+        print("[yad2] API response: {} ({} bytes)".format(resp.status_code, len(resp.content)))
+
+        if resp.status_code != 200:
+            print("[yad2] Non-200 body: {}".format(resp.text[:500]))
+            return []
+
+        if not resp.content:
+            print("[yad2] Empty response — yad2 may be blocking this IP.")
+            return []
+
     except requests.RequestException as e:
-        print(f"[yad2] Request failed: {e}")
+        print("[yad2] Request failed: {}".format(e))
         return []
 
-    data = resp.json()
+    try:
+        data = resp.json()
+    except Exception as e:
+        print("[yad2] JSON parse error: {}".format(e))
+        print("[yad2] Raw response: {}".format(resp.text[:500]))
+        return []
 
-    # yad2 wraps results in data.feed.feed_items
     feed = data.get("data", {}).get("feed", {}).get("feed_items", [])
+    print("[yad2] Feed items: {}".format(len(feed)))
 
     listings = []
     for item in feed:
-        # Skip promoted/banner items
-        if item.get("type") not in ("ad", None) and "id" not in item:
-            continue
-
         listing_id = item.get("id") or item.get("link_token")
         if not listing_id:
             continue
@@ -99,14 +122,14 @@ def fetch_listings(filters: dict) -> list[dict]:
         address = ", ".join(str(p) for p in address_parts)
 
         link_token = item.get("link_token", listing_id)
-        yad2_url = f"https://www.yad2.co.il/item/{link_token}"
+        yad2_url = "https://www.yad2.co.il/item/{}".format(link_token)
 
         images = item.get("images_urls", []) or item.get("images", [])
         image_url = images[0] if images else None
 
-        title = item.get("title_1", item.get("title", "דירה להשכרה"))
+        title = item.get("title_1", item.get("title", ""))
         subtitle = item.get("title_2", "")
-        description = f"{title} — {subtitle}".strip(" —")
+        description = "{} - {}".format(title, subtitle).strip(" -")
 
         listings.append({
             "id": str(listing_id),
@@ -124,7 +147,6 @@ def fetch_listings(filters: dict) -> list[dict]:
 
 
 if __name__ == "__main__":
-    # Quick smoke test — prints first 3 listings for Tel Aviv rentals
     sample_filters = {
         "category": "realestate/rent",
         "city": 5000,
@@ -134,6 +156,7 @@ if __name__ == "__main__":
         "rooms_max": 4,
     }
     results = fetch_listings(sample_filters)
-    print(f"Fetched {len(results)} listings")
+    print("Fetched {} listings".format(len(results)))
     for r in results[:3]:
-        print(f"  [{r['id']}] {r['address']} | {r['rooms']} rooms | ₪{r['price']} | {r['url']}")
+        print("  [{}] {} | {} rooms | {} | {}".format(
+            r["id"], r["address"], r["rooms"], r["price"], r["url"]))
