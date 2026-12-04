@@ -1,4 +1,27 @@
+# Secrets
 .env
-seen_listings.db
+
+# Runtime data (personal: phone numbers, chat ids, listing history)
+*.db
+*.log
+location_cache.json
+
+# Python
 __pycache__/
 *.pyc
+.venv/
+venv/
+
+# Browser profile (holds the Radware clearance cookie)
+.browser_profile/
+
+# Debug dumps from the probe scripts in tests/
+next_data.json
+feeds.json
+raw_sample.json
+one_item.json
+area_probe.json
+feed_probe.json
+capture_probe.json
+hood_check.json
+*.png

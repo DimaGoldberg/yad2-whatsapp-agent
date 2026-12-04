@@ -1,6 +1,7 @@
-requests==2.32.3
-twilio==9.3.4
-apscheduler==3.10.4
-pyyaml==6.0.2
-python-dotenv==1.0.1
-beautifulsoup4==4.12.3
+requests>=2.31.0
+twilio>=8.10.0
+PyYAML>=6.0
+python-dotenv>=1.0.0
+playwright>=1.40.0
+# Patched Playwright that defeats Radware/Cloudflare "verifying your browser".
+patchright>=1.50.0

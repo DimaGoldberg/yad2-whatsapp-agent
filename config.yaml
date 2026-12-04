@@ -1,0 +1,70 @@
+# =============================================================================
+# Yad2 search configuration
+# =============================================================================
+#
+# EASIEST WAY TO FILL THIS IN:
+#   1. Go to yad2.co.il, open the real-estate section (rent or sale).
+#   2. Apply ALL the filters you want using the website UI (city, price,
+#      rooms, etc.) until the listing page shows exactly what you want.
+#   3. Copy the full URL from the address bar and paste it into `search_url`
+#      below. The bot reads the query parameters straight from that URL.
+#
+# You can keep several searches in the `searches` list; each is polled
+# independently and dedup'd separately.
+# =============================================================================
+
+# How Yad2 is fetched:
+#   playwright = drives a real browser via Patchright. Required — this is the
+#                only method that clears Yad2's Radware "Verifying your
+#                browser" challenge.
+#   api        = plain HTTP to Yad2's JSON gateway. Always blocked; don't use.
+fetcher: playwright
+
+# Browser settings for the playwright fetcher.
+browser:
+  # MUST be false — a headless browser is detected and blocked by Radware.
+  headless: false
+  # Use your installed Google Chrome (most reliable). Set to null/omit to use
+  # the bundled Chromium instead. Other option: "msedge".
+  channel: chrome
+
+# How often to check Yad2, in seconds (300 = every 5 minutes).
+poll_interval_seconds: 300
+
+# Optional: only send a WhatsApp message for the first N new listings found
+# in a single poll, to avoid a flood on the very first run.
+max_alerts_per_poll: 10
+
+# On the very first run we record existing listings WITHOUT messaging you,
+# so you only get alerts for things posted AFTER the bot started.
+notify_on_first_run: false
+
+# NOTE: Yad2's feed is bounding-box driven and returns metro-wide results
+# regardless of the city/neighborhood URL params. Set `filter_city` to keep
+# only listings whose address city contains that text (matched client-side).
+searches:
+  # - name: "Tel Aviv 3 rooms rent"
+  #   search_url: "https://www.yad2.co.il/realestate/rent/tel-aviv-area?minRooms=4&maxRooms=4&imageOnly=1&parking=1&elevator=1&airConditioner=1&balcony=1&shelter=1&zoom=14&area=1&city=5000&neighborhood=195"
+  #   filter_city: "תל אביב"
+
+  # Modi'in: house or garden apartment, 4+ rooms, for rent.
+  # property=3 (דירת גן) + 5 (בית פרטי/קוטג'); city 1200 = מודיעין מכבים רעות.
+  - name: "Modiin 4+ rooms house/garden rent"
+    search_url: "https://www.yad2.co.il/realestate/rent?city=1200&area=8&minRooms=4&property=3,5&price=0-13000"
+    filter_city: "מודיעין מכבים רעות"
+
+  # -------------------------------------------------------------------------
+  # BUY searches — every new listing is scored 0-100 as a bargain (see
+  # src/scoring.py). Kept deliberately broad (no parking/elevator filters):
+  # the score already prices those in, and over-filtering hides bargains.
+  # -------------------------------------------------------------------------
+  - name: "Tel Aviv buy"
+    search_url: "https://www.yad2.co.il/realestate/forsale?topArea=2&area=1&city=5000"
+    filter_city: "תל אביב"
+
+  - name: "Modiin buy"
+    search_url: "https://www.yad2.co.il/realestate/forsale?topArea=100&area=8&city=1200"
+    filter_city: "מודיעין מכבים רעות"
+
+  # - name: "Givatayim 4 rooms sale"
+  #   search_url: "https://www.yad2.co.il/realestate/forsale?city=6300&rooms=4-4&price=2000000-3500000"
